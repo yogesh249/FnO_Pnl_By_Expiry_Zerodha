@@ -42,6 +42,9 @@ however the real payload is actually nested, but if the button ever shows
 extraction helpers (`extractEntries`, `findPagination`, `findDateRange` in
 `content.js`) may need a one-line adjustment to match it exactly.
 
+
+[Floating button](screenshot.png)
+
 ## Credits & license
 
 Built by **Yogesh Gandhi** ([yogesh249@gmail.com](mailto:yogesh249@gmail.com)).
