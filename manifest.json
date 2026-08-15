@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "Zerodha FNO P&L by Expiry",
+  "version": "1.0.0",
+  "description": "Groups Zerodha console F&O realized P&L by option expiry on the Reports > P&L page.",
+  "host_permissions": [
+    "https://console.zerodha.com/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["https://console.zerodha.com/reports/pnl*"],
+      "js": ["inject.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://console.zerodha.com/reports/pnl*"],
+      "js": ["content.js"],
+      "run_at": "document_end"
+    }
+  ]
+}
