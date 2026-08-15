@@ -43,7 +43,7 @@ extraction helpers (`extractEntries`, `findPagination`, `findDateRange` in
 `content.js`) may need a one-line adjustment to match it exactly.
 
 
-[Floating button](screenshot.png)
+![Screenshot](screenshot.png)
 
 ## Credits & license
 
