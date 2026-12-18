@@ -1,16 +1,33 @@
 // Runs in the isolated world at document_end.
 (function () {
+  var PARENT_SUMMARY_SELECTOR =
+    '#app > div.wrapper > div > div > div:nth-child(3) > div.section.pnl-summary-section.hide-on-mobile > div';
+  var STORAGE_KEY = 'zpnl_brokerage_per_trade';
+
   var state = {
     pagesData: new Map(),   // pageNum -> entries[]
     loadedPages: new Set(), // pageNums already stored (dedupe)
     totalPages: 1,
     fromDate: null,
     toDate: null,
-    baseUrl: null
+    baseUrl: null,
+    brokeragePerTrade: loadBrokerage()
   };
 
   var floatingBtn = null;
   var modalEl = null;
+
+  function loadBrokerage() {
+    try {
+      var v = parseFloat(localStorage.getItem(STORAGE_KEY));
+      if (isFinite(v) && v >= 0) return v;
+    } catch (e) { /* ignore */ }
+    return 30;
+  }
+
+  function saveBrokerage(v) {
+    try { localStorage.setItem(STORAGE_KEY, String(v)); } catch (e) { /* ignore */ }
+  }
 
   document.addEventListener('zerodha-pnl-data', function (e) {
     var detail = e.detail || {};
@@ -216,6 +233,7 @@
   function buildSummary() {
     var groups = new Map(); // label -> { count, realized }
     var totalEntries = 0;
+    var perTrade = state.brokeragePerTrade;
 
     state.loadedPages.forEach(function (pageNum) {
       var entries = state.pagesData.get(pageNum) || [];
@@ -243,7 +261,7 @@
 
     groups.forEach(function (g, label) {
       var trades = g.count * 2;
-      var brokerage = 30 * trades;
+      var brokerage = perTrade * trades;
       var net = g.realized - brokerage;
       rows.push({ label: label, trades: trades, realized: g.realized, brokerage: brokerage, net: net });
       grand.trades += trades;
@@ -257,6 +275,50 @@
     });
 
     return { rows: rows, grand: grand, totalEntries: totalEntries, expiryCount: rows.length };
+  }
+
+  // ---- Parent page "Net realised P&L" ----
+  function parseBalloonAmount(h1) {
+    if (!h1) return null;
+    var raw = h1.getAttribute('data-balloon') || '';
+    var num = parseFloat(raw.replace(/[^\d.]/g, ''));
+    if (!isFinite(num)) return null;
+    var negative =
+      h1.classList.contains('neg') ||
+      /[-\u2212]/.test(raw) ||
+      /[-\u2212]/.test(h1.textContent || '');
+    return negative ? -num : num;
+  }
+
+  function readParentNetPnl() {
+    var root = document.querySelector(PARENT_SUMMARY_SELECTOR) ||
+      document.querySelector('.pnl-summary');
+    if (!root) return null;
+    var labels = root.querySelectorAll('label');
+    for (var i = 0; i < labels.length; i++) {
+      if (/net\s+realised/i.test(labels[i].textContent)) {
+        var h1 = labels[i].parentElement && labels[i].parentElement.querySelector('h1');
+        var v = parseBalloonAmount(h1);
+        if (v != null) return v;
+      }
+    }
+    return null;
+  }
+
+  // ---- Binary search on brokerage/trade ----
+  // net(b) = realized - b * trades  (strictly decreasing in b)
+  function solveBrokerageBinary(realized, trades, target) {
+    function net(b) { return realized - b * trades; }
+    var lo = 0;
+    var hi = 1e7;
+    if (net(lo) < target) return { ok: false, reason: 'low', at: net(lo) };
+    if (net(hi) > target) return { ok: false, reason: 'high', at: net(hi) };
+    for (var i = 0; i < 200 && hi - lo > 1e-9; i++) {
+      var mid = (lo + hi) / 2;
+      if (net(mid) > target) lo = mid;
+      else hi = mid;
+    }
+    return { ok: true, value: (lo + hi) / 2 };
   }
 
   // ---- Formatting ----
@@ -295,6 +357,17 @@
       '#zpnl-modal-header h2{margin:0;font-size:16px;font-weight:700;}' +
       '#zpnl-close{background:none;border:none;font-size:20px;cursor:pointer;color:#666;line-height:1;}' +
       '#zpnl-close:hover{color:#000;}' +
+      '#zpnl-controls{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:12px 20px;' +
+      'border-bottom:1px solid #f0f0f0;}' +
+      '#zpnl-controls label{font-weight:600;font-size:12.5px;}' +
+      '#zpnl-brokerage{width:90px;padding:6px 8px;border:1px solid #ccc;border-radius:4px;' +
+      'font:inherit;text-align:right;}' +
+      '#zpnl-match{background:#387ed1;color:#fff;border:none;border-radius:4px;padding:7px 14px;' +
+      'font:600 12.5px/1 inherit;cursor:pointer;}' +
+      '#zpnl-match:hover{background:#2f6bb3;}' +
+      '#zpnl-status{flex-basis:100%;font-size:12px;color:#555;min-height:16px;}' +
+      '#zpnl-status.zpnl-err{color:#c0392b;}' +
+      '#zpnl-status.zpnl-ok{color:#1a8a3c;}' +
       '#zpnl-meta{padding:10px 20px;color:#555;font-size:12.5px;border-bottom:1px solid #f0f0f0;}' +
       '#zpnl-table-wrap{padding:0 20px 20px;}' +
       '#zpnl-table{width:100%;border-collapse:collapse;margin-top:12px;}' +
@@ -330,7 +403,7 @@
     btn.textContent = 'PnL \u2014 ' + tradesCount + ' trades';
     btn.style.display = 'block';
 
-    if (modalEl) renderModalContent(summary); // keep modal live if open during pagination
+    if (modalEl) renderDynamic(summary); // keep modal live if open during pagination
   }
 
   function openModal() {
@@ -349,7 +422,8 @@
 
     document.body.appendChild(overlay);
     modalEl = overlay;
-    renderModalContent(buildSummary());
+    buildModalSkeleton(modal);
+    renderDynamic(buildSummary());
   }
 
   function onKeydown(e) {
@@ -370,10 +444,15 @@
     return cell;
   }
 
-  function renderModalContent(summary) {
-    var modal = modalEl.querySelector('#zpnl-modal');
-    modal.innerHTML = '';
+  function setStatus(msg, kind) {
+    var el = modalEl && modalEl.querySelector('#zpnl-status');
+    if (!el) return;
+    el.textContent = msg || '';
+    el.className = kind === 'err' ? 'zpnl-err' : kind === 'ok' ? 'zpnl-ok' : '';
+  }
 
+  // Built once per modal open, so the input keeps focus while data refreshes.
+  function buildModalSkeleton(modal) {
     var header = document.createElement('div');
     header.id = 'zpnl-modal-header';
     var h2 = document.createElement('h2');
@@ -386,18 +465,105 @@
     header.appendChild(closeBtn);
     modal.appendChild(header);
 
+    // Brokerage controls
+    var controls = document.createElement('div');
+    controls.id = 'zpnl-controls';
+
+    var lbl = document.createElement('label');
+    lbl.htmlFor = 'zpnl-brokerage';
+    lbl.textContent = 'Brokerage / trade (\u20b9)';
+
+    var input = document.createElement('input');
+    input.id = 'zpnl-brokerage';
+    input.type = 'number';
+    input.min = '0';
+    input.step = 'any';
+    input.value = String(state.brokeragePerTrade);
+    input.addEventListener('input', function () {
+      var v = parseFloat(input.value);
+      if (!isFinite(v) || v < 0) return;
+      state.brokeragePerTrade = v;
+      saveBrokerage(v);
+      setStatus('');
+      renderDynamic(buildSummary());
+    });
+
+    var matchBtn = document.createElement('button');
+    matchBtn.id = 'zpnl-match';
+    matchBtn.textContent = 'Match page P&L';
+    matchBtn.title = 'Binary-search the brokerage/trade so Net P&L equals the Net realised P&L on the page';
+    matchBtn.addEventListener('click', onMatchClick);
+
+    var status = document.createElement('div');
+    status.id = 'zpnl-status';
+
+    controls.appendChild(lbl);
+    controls.appendChild(input);
+    controls.appendChild(matchBtn);
+    controls.appendChild(status);
+    modal.appendChild(controls);
+
     var meta = document.createElement('div');
     meta.id = 'zpnl-meta';
+    modal.appendChild(meta);
+
+    var wrap = document.createElement('div');
+    wrap.id = 'zpnl-table-wrap';
+    modal.appendChild(wrap);
+
+    modal.appendChild(buildFooter());
+  }
+
+  function onMatchClick() {
+    var target = readParentNetPnl();
+    if (target == null) {
+      setStatus('Could not read "Net realised P&L" from the page.', 'err');
+      return;
+    }
+    var summary = buildSummary();
+    if (!summary.grand.trades) {
+      setStatus('No trades loaded yet.', 'err');
+      return;
+    }
+    var res = solveBrokerageBinary(summary.grand.realized, summary.grand.trades, target);
+    if (!res.ok) {
+      setStatus(
+        res.reason === 'low'
+          ? 'Cannot match: even at \u20b90 brokerage, Net P&L (' + fmtINR(res.at) +
+            ') is below the page value (' + fmtINR(target) + ').'
+          : 'Cannot match: brokerage search range exceeded.',
+        'err'
+      );
+      return;
+    }
+    var b = Math.round(res.value * 10000) / 10000;
+    state.brokeragePerTrade = b;
+    saveBrokerage(b);
+    modalEl.querySelector('#zpnl-brokerage').value = String(b);
+    var after = buildSummary();
+    renderDynamic(after);
+    setStatus(
+      'Matched: \u20b9' + b + '/trade \u2192 Net P&L ' + fmtINR(after.grand.net) +
+      ' (page: ' + fmtINR(target) + ')',
+      'ok'
+    );
+  }
+
+  // Refreshes only the meta line and the table.
+  function renderDynamic(summary) {
+    if (!modalEl) return;
+    var meta = modalEl.querySelector('#zpnl-meta');
+    var wrap = modalEl.querySelector('#zpnl-table-wrap');
+    if (!meta || !wrap) return;
+
     var dateRange =
       state.fromDate && state.toDate
         ? state.fromDate + ' \u2192 ' + state.toDate
         : 'Date range unavailable';
     meta.textContent =
       dateRange + '  \u00b7  ' + summary.totalEntries * 2 + ' trades across ' + summary.expiryCount + ' expiries';
-    modal.appendChild(meta);
 
-    var wrap = document.createElement('div');
-    wrap.id = 'zpnl-table-wrap';
+    wrap.innerHTML = '';
     var table = document.createElement('table');
     table.id = 'zpnl-table';
 
@@ -429,9 +595,6 @@
     table.appendChild(tfoot);
 
     wrap.appendChild(table);
-    modal.appendChild(wrap);
-
-    modal.appendChild(buildFooter());
   }
 
   function buildFooter() {
